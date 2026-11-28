@@ -92,10 +92,19 @@ export const formatGroupForDailySheet = (row: { gradeSection?: string; section?:
 };
 
 /**
- * تحديد الدرس المناسب للحصة مع مراعاة الفصل/الميدان، الحصص المؤجلة، وحذف حصص الإدماج التعويضية
- * قاعدة استثنائية للعطل المدرسية:
- * عند تأجيل الحصة بسبب "العطلة"، تؤجل الحصص دون حذف الحصص الإدماجية الأولى أو الثانية،
- * وتستأنف الحصص بما فيها حصص الإدماج فور انتهاء العطلة.
+ * التحقق مما إذا كان الدرس حصة إدماجية (يدعم الهمزة أو بدونها: إدماجية / ادماجية)
+ */
+export const isIntegrationLesson = (lesson?: Lesson | null): boolean => {
+  if (!lesson?.topic) return false;
+  return lesson.topic.includes('إدماجية') || lesson.topic.includes('ادماجية') || lesson.topic.includes('دماجية');
+};
+
+/**
+ * تحديد الدرس المناسب للحصة مع مراعاة الفصل/الميدان، الحصص المؤجلة، وحذف حصص الإدماج التعويضية:
+ * 1. في العطل المدرسية: تؤجل الحصص دون حذف الحصص الإدماجية الأولى أو الثانية، وتستأنف فور انتهاء العطلة.
+ * 2. في حالات الندوة أو المنافسة الرياضية أو التأجيل العادي:
+ *    - إذا كانت الحصة المؤجلة حصة عادية: تُعاد برمجتها في الحصة الموالية للقسم وتُحذف أول حصة إدماجية قادمة من الترتيب.
+ *    - إذا كانت الحصة المؤجلة أصلاً حصة إدماجية: تُحذف نهائياً ويواصل القسم برنامجه بالدرس الموالي لأن الحصة الإدماجية لا تُعاد.
  */
 export const getLessonForSlot = (
   slot: WeeklySlot,
@@ -107,7 +116,7 @@ export const getLessonForSlot = (
 ): { lesson: Lesson, isIncomplete: boolean } => {
   const lessonsForTerm = ALL_LESSONS_BY_TERM[termKey] || ALL_LESSONS_BY_TERM['1'];
   const originalLessons = lessonsForTerm[slot.grade] || ALL_LESSONS[slot.grade] || [];
-  
+
   // 1. تحديد كافة المواعيد المبرمجة لهذا القسم من البداية حتى اليوم المطلوب
   const classMeetings: { date: string, slot: WeeklySlot }[] = [];
   const current = new Date(startDate);
@@ -136,7 +145,7 @@ export const getLessonForSlot = (
     const dailySlots = WEEKLY_SCHEDULE
       .filter(s => s.grade === slot.grade && s.section === slot.section && s.dayIndex === dayIdx)
       .sort((a, b) => getTimeSortValue(a.time) - getTimeSortValue(b.time));
-    
+
     dailySlots.forEach(s => {
       classMeetings.push({ date: formatDate(tempDate), slot: s });
     });
@@ -146,65 +155,73 @@ export const getLessonForSlot = (
   // تحديد ترتيب الحصة الحالية (فهرس اللقاء)
   const currentMeetingDateStr = formatDate(end);
   const currentMeetingIdx = classMeetings.findIndex(m => m.date === currentMeetingDateStr && m.slot.time === slot.time);
-  
-  if (currentMeetingIdx === -1) {
+
+  if (currentMeetingIdx === -1 || originalLessons.length === 0) {
     return { lesson: originalLessons[0], isIncomplete: false };
   }
 
-  // 2. حساب عدد التأجيلات "التي حدثت قبل" هذا اللقاء:
-  // التفريق بين التأجيلات العادية وتأجيلات العطل المدرسية.
-  // في العطل المدرسية: يتم تأجيل الحصة دون حذف الحصص الإدماجية الأولى أو الثانية.
-  let regularIncompletesBefore = 0;
-  let holidayIncompletesBefore = 0;
+  // 2. المحاكاة الزمنية المتسلسلة للحصص من أول لقاء حتى اللقاء الحالي
+  const remainingLessons = [...originalLessons];
+  let pointer = 0;
 
   for (let i = 0; i < currentMeetingIdx; i++) {
     const m = classMeetings[i];
     const key = `${m.date}_${m.slot.grade}_${m.slot.section}_${m.slot.time}`;
+    const actualIdx = remainingLessons.length > 0 ? pointer % remainingLessons.length : 0;
+    const scheduledLesson = remainingLessons[actualIdx] || originalLessons[0];
+
     if (meetingsState[key] === 'incomplete') {
-      const isHoliday = postponedSessions?.some(
-        ps => (ps.key === key || (ps.date === m.date && ps.gradeSection.includes(m.slot.grade) && ps.gradeSection.includes(m.slot.section))) && ps.reasonType === 'holiday'
+      const expectedGradeSection = `${m.slot.grade} (${m.slot.section})`;
+      const postponeEntry = postponedSessions?.find(
+        ps =>
+          ps.key === key ||
+          (ps.date === m.date &&
+            ps.gradeSection === expectedGradeSection &&
+            (!ps.time || ps.time === m.slot.time))
       );
+      const isHoliday = postponeEntry?.reasonType === 'holiday';
+
       if (isHoliday) {
-        holidayIncompletesBefore++;
-      } else {
-        regularIncompletesBefore++;
+        // عطلة مدرسية: تتأجل الحصة دون حذف أي حصة إدماجية، وتُدرس في اللقاء الموالي
+        continue;
       }
+
+      if (isIntegrationLesson(scheduledLesson)) {
+        // الحصة المصادفة لليوم (ندوة / منافسة / تأجيل) هي أصلاً إدماجية:
+        // تُحذف مباشرة ولا تُعاد، ويواصل البرنامج بالدرس الذي يليها في اللقاء الموالي
+        if (remainingLessons.length > 1) {
+          remainingLessons.splice(actualIdx, 1);
+          pointer = actualIdx % remainingLessons.length;
+        } else {
+          pointer++;
+        }
+      } else {
+        // الحصة المصادفة لليوم هي حصة عادية:
+        // تُعاد برمجتها في اللقاء الموالي للقسم (المؤشر pointer يبقى عليها)،
+        // وتُحذف أول حصة إدماجية قادمة من ترتيب دروس القسم
+        const nextIntegrationIdx = remainingLessons.findIndex(
+          (l, idx) => idx >= actualIdx && isIntegrationLesson(l)
+        );
+        if (nextIntegrationIdx !== -1 && remainingLessons.length > 1) {
+          remainingLessons.splice(nextIntegrationIdx, 1);
+        }
+      }
+    } else {
+      // الحصة أُنجزت في موعدها -> التقدم للدرس الموالي
+      pointer++;
     }
   }
 
-  // 3. تعديل قائمة الدروس المتاحة:
-  // حذف الحصة الإدماجية عند وجود تأخير عادي فقط (نصف يوم، تحكيم، منافسة، أخرى).
-  // أما سبب "العطلة" فليس له أي علاقة بالحذف ولا يحذف أي حصة إدماجية.
-  const modifiedLessons = [...originalLessons];
-  
-  // البحث عن فهارس الدروس الإدماجية في المصفوفة الأصلية
-  const optionalIndices = originalLessons
-    .map((l, idx) => (l.topic.includes('إدماجية') ? idx : -1))
-    .filter(idx => idx !== -1);
-
-  // إذا حدث تأجيل عادي واحد أو أكثر (وليس عطلة!)، نحذف أول حصة إدماجية مبرمجة
-  if (regularIncompletesBefore >= 1 && optionalIndices.length > 0) {
-    modifiedLessons.splice(optionalIndices[0], 1);
-  }
-  // إذا حدث تأجيلان عاديان أو أكثر (وليس عطلة!)، نحذف الحصة الإدماجية الثانية
-  if (regularIncompletesBefore >= 2 && optionalIndices.length > 1) {
-    const secondAdj = optionalIndices[1] - 1;
-    if (modifiedLessons[secondAdj]) modifiedLessons.splice(secondAdj, 1);
-  }
-
-  // 4. تحديد الدرس الحالي
-  // الدرس الحالي يتأخر بمقدار إجمالي التأجيلات (العادية + العطل)، بحيث تستأنف الدروس بعد العطلة
-  // ولكن قائمة modifiedLessons تحتفظ بجميع حصص الإدماج عند العطلة!
-  const totalIncompletesBefore = regularIncompletesBefore + holidayIncompletesBefore;
-  const targetLessonIdx = Math.max(0, currentMeetingIdx - totalIncompletesBefore);
-  const finalLesson = modifiedLessons[targetLessonIdx % modifiedLessons.length] || originalLessons[0];
+  // 3. استخراج الدرس المبرمج للقاء الحالي
+  const finalIdx = remainingLessons.length > 0 ? pointer % remainingLessons.length : 0;
+  const finalLesson = remainingLessons[finalIdx] || originalLessons[0];
 
   // التحقق مما إذا كانت الحصة الحالية "نفسها" قد وسمت بأنها غير مكتملة
   const currentKey = `${currentMeetingDateStr}_${slot.grade}_${slot.section}_${slot.time}`;
   const isIncompleteNow = meetingsState[currentKey] === 'incomplete';
 
-  return { 
-    lesson: finalLesson, 
-    isIncomplete: isIncompleteNow 
+  return {
+    lesson: finalLesson,
+    isIncomplete: isIncompleteNow
   };
 };

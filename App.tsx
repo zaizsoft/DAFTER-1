@@ -58,11 +58,14 @@ import {
   Minimize2,
   ArrowRight,
   RotateCcw,
-  Palmtree
+  Palmtree,
+  Bell,
+  BellRing,
+  AlertTriangle
 } from 'lucide-react';
-import { DailyRecordRow, TeacherInfo, WeeklySlot, PostponeReason, PostponedSession, TermKey, SessionNote, WeeklyNote } from './types';
+import { DailyRecordRow, TeacherInfo, WeeklySlot, PostponeReason, PostponedSession, TermKey, SessionNote, WeeklyNote, SessionReminder } from './types';
 import { WEEKLY_SCHEDULE, FIELD_NAME, ALL_LESSONS, TERMS, DEFAULT_TERM, getTerminalCompetency } from './constants';
-import { formatDate, getDayName, getLessonForSlot, getTimeSortValue, formatTimeTo24Hour, formatGroupForDailySheet } from './utils';
+import { formatDate, getDayName, getLessonForSlot, getTimeSortValue, formatTimeTo24Hour, formatGroupForDailySheet, isIntegrationLesson } from './utils';
 
 // --- Custom App Icon Component (Signature Style) ---
 const AppIcon = ({ size = 24, className = "" }: { size?: number, className?: string }) => (
@@ -181,7 +184,8 @@ type ThemeKey = keyof typeof THEMES;
 const REASONS_MAP: Record<PostponeReason, string> = {
   half_day: "نصف يوم تعليمي",
   arbitration: "طلب تحكيم",
-  competition: "طلب منافسة رياضية",
+  competition: "منافسة رياضية",
+  seminar: "ندوة تربوية",
   holiday: "عطلة مدرسية",
   other: "سبب آخر"
 };
@@ -559,6 +563,16 @@ export default function App() {
     return saved ? JSON.parse(saved) : {};
   });
 
+  const [sessionReminders, setSessionReminders] = useState<Record<string, SessionReminder>>(() => {
+    const saved = localStorage.getItem('session_reminders');
+    return saved ? JSON.parse(saved) : {};
+  });
+
+  const [reminderModalRow, setReminderModalRow] = useState<DailyRecordRow | null>(null);
+  const [tempReminderText, setTempReminderText] = useState<string>('');
+  const [tempReminderTools, setTempReminderTools] = useState<string>('');
+  const [tempReminderPriority, setTempReminderPriority] = useState<'urgent' | 'important' | 'normal'>('important');
+
   const [noteModalSlot, setNoteModalSlot] = useState<{
     key: string;
     date: string;
@@ -583,6 +597,7 @@ export default function App() {
   const [holidayStartDate, setHolidayStartDate] = useState<string>('');
   const [holidayEndDate, setHolidayEndDate] = useState<string>('');
   const [holidayScope, setHolidayScope] = useState<'all' | 'single'>('all');
+  const [eventDayScope, setEventDayScope] = useState<'all' | 'single'>('all');
   const [revertConfirmSession, setRevertConfirmSession] = useState<PostponedSession | null>(null);
 
   const [themeKey, setThemeKey] = useState<ThemeKey>(() => {
@@ -692,6 +707,7 @@ export default function App() {
 
     localStorage.setItem('session_notes', JSON.stringify(sessionNotes));
     localStorage.setItem('weekly_notes', JSON.stringify(weeklyNotes));
+    localStorage.setItem('session_reminders', JSON.stringify(sessionReminders));
 
     document.body.style.backgroundColor = currentTheme.bg;
     if (currentTheme.isLight) {
@@ -704,7 +720,7 @@ export default function App() {
       document.body.classList.remove('light-mode');
       document.body.classList.remove('black-mode');
     }
-  }, [semesterStart, teacherInfo, themeKey, currentTheme, meetingsState, postponedSessions, selectedTerm, sessionNotes, weeklyNotes]);
+  }, [semesterStart, teacherInfo, themeKey, currentTheme, meetingsState, postponedSessions, selectedTerm, sessionNotes, weeklyNotes, sessionReminders]);
 
   const addNotification = (type: NotificationType, title: string, message: string) => {
     const id = Math.random().toString(36).substring(2, 9);
@@ -760,10 +776,11 @@ export default function App() {
         tools: lesson.tools,
         pdfUrl: lesson.pdfUrl,
         note: sessionNotes[slotKey] || "",
+        reminder: sessionReminders[slotKey] || undefined,
         isIncomplete
       };
     });
-  }, [targetDate, semesterStart, meetingsState, selectedTerm, currentFieldName, sessionNotes, postponedSessions]);
+  }, [targetDate, semesterStart, meetingsState, selectedTerm, currentFieldName, sessionNotes, postponedSessions, sessionReminders]);
 
   // --- Weekly & Today Statistics for Dashboard & Pie Chart ---
   const weekStats = useMemo(() => {
@@ -1000,6 +1017,7 @@ export default function App() {
         postponedSessions,
         sessionNotes,
         weeklyNotes,
+        sessionReminders,
         semesterStart,
         selectedTerm,
         appTheme: themeKey,
@@ -1029,6 +1047,7 @@ export default function App() {
         if (data.meetingsState) setMeetingsState(data.meetingsState);
         if (data.sessionNotes) setSessionNotes(data.sessionNotes);
         if (data.weeklyNotes) setWeeklyNotes(data.weeklyNotes);
+        if (data.sessionReminders) setSessionReminders(data.sessionReminders);
         if (data.postponedSessions) {
           // ensure reason normalization on restore
           const list = data.postponedSessions.map((item: PostponedSession) => ({
@@ -1074,7 +1093,30 @@ export default function App() {
       d.setDate(d.getDate() + 14);
       setHolidayEndDate(d.toISOString().split('T')[0]);
       setHolidayScope('all');
+      setEventDayScope('all');
     }
+  };
+
+  const handleOpenEventDayModal = (reason: 'seminar' | 'competition' = 'seminar') => {
+    if (rows.length === 0) return;
+    setPostponeModalRow(rows[0]);
+    setTempReasonType(reason);
+    setTempOtherText('');
+    setEventDayScope('all');
+    setHolidayStartDate(targetDate);
+    setHolidayEndDate(targetDate);
+    setHolidayScope('all');
+  };
+
+  const handleRevertDayPostpone = (dateFormatted: string) => {
+    const dayKeys = rows.map(r => `${r.date}_${r.gradeSection.replace(' (', '_').replace(')', '')}_${r.time}`);
+    setMeetingsState(prev => {
+      const next = { ...prev };
+      dayKeys.forEach(k => delete next[k]);
+      return next;
+    });
+    setPostponedSessions(prev => prev.filter(s => !dayKeys.includes(s.key) && s.date !== dateFormatted));
+    addNotification('info', 'تم إلغاء تأجيل اليوم', `تمت استعادة جميع حصص يوم ${dateFormatted} كحصص مبرمجة.`);
   };
 
   const handleConfirmRevertPostpone = () => {
@@ -1149,6 +1191,50 @@ export default function App() {
       });
 
       addNotification('info', 'تسجيل عطلة رسمية', `تم تسجيل ${hName} وتأجيل الحصص طيلة العطلة دون حذف أي حصة إدماجية.`);
+      setPostponeModalRow(null);
+      return;
+    }
+
+    // في حالة المنافسة الرياضية أو الندوة التربوية لكامل اليوم (لا يوجد تدريس في هذا اليوم)
+    if ((tempReasonType === 'seminar' || tempReasonType === 'competition') && eventDayScope === 'all') {
+      const dayDateObj = new Date(targetDate);
+      dayDateObj.setHours(0, 0, 0, 0);
+      const dIdx = dayDateObj.getDay();
+      const curDateFormatted = postponeModalRow.date;
+      const daySlots = WEEKLY_SCHEDULE
+        .filter(s => s.dayIndex === dIdx)
+        .sort((a, b) => getTimeSortValue(a.time) - getTimeSortValue(b.time));
+
+      const newMeetings: Record<string, 'incomplete'> = {};
+      const newPostponed: PostponedSession[] = [];
+
+      daySlots.forEach(s => {
+        const sKey = `${curDateFormatted}_${s.grade}_${s.section}_${s.time}`;
+        newMeetings[sKey] = 'incomplete';
+        const { lesson } = getLessonForSlot(s, new Date(semesterStart), dayDateObj, meetingsState, selectedTerm, postponedSessions);
+        newPostponed.push({
+          key: sKey,
+          date: curDateFormatted,
+          gradeSection: `${s.grade} (${s.section})`,
+          time: s.time,
+          lessonTopic: lesson.topic,
+          reason: `${REASONS_MAP[tempReasonType]} (يوم بدون تدريس)`,
+          reasonType: tempReasonType
+        });
+      });
+
+      setMeetingsState(prev => ({ ...prev, ...newMeetings }));
+      setPostponedSessions(prev => {
+        const existingKeys = new Set(newPostponed.map(np => np.key));
+        const filtered = prev.filter(p => !existingKeys.has(p.key));
+        return [...filtered, ...newPostponed];
+      });
+
+      addNotification(
+        'warning',
+        `تعيين يوم ${REASONS_MAP[tempReasonType]}`,
+        `تم إلغاء التدريس ليوم ${curDateFormatted} (${newPostponed.length} حصص): الحصص العادية أُعيدت للحصة الموالية مع حذف الإدماجية الأولى، والحصص الإدماجية حُذفت نهائياً.`
+      );
       setPostponeModalRow(null);
       return;
     }
@@ -1482,6 +1568,85 @@ export default function App() {
       return next;
     });
     addNotification('info', 'تم حذف الملاحظة', 'تم حذف الملاحظة بنجاح.');
+  };
+
+  const handleOpenReminderModal = (row: DailyRecordRow) => {
+    const slotKey = `${row.date}_${row.gradeSection.replace(' (', '_').replace(')', '')}_${row.time}`;
+    const existing = sessionReminders[slotKey];
+    setReminderModalRow(row);
+    if (existing) {
+      setTempReminderText(existing.text);
+      setTempReminderTools(existing.toolsNeeded);
+      setTempReminderPriority(existing.priority);
+    } else {
+      setTempReminderTools(row.tools || '');
+      setTempReminderText(`تجهيز عتاد ووسائل حصة (${row.topic}) والتأكد من سلامة أرضية الملعب.`);
+      setTempReminderPriority('important');
+    }
+  };
+
+  const handleSaveReminder = () => {
+    if (!reminderModalRow) return;
+    const slotKey = `${reminderModalRow.date}_${reminderModalRow.gradeSection.replace(' (', '_').replace(')', '')}_${reminderModalRow.time}`;
+    const trimmedTools = tempReminderTools.trim();
+    const trimmedText = tempReminderText.trim();
+    
+    if (!trimmedTools && !trimmedText) {
+      handleDeleteReminder(slotKey);
+      return;
+    }
+
+    const newReminder: SessionReminder = {
+      key: slotKey,
+      date: reminderModalRow.date,
+      gradeSection: reminderModalRow.gradeSection,
+      time: reminderModalRow.time,
+      toolsNeeded: trimmedTools || reminderModalRow.tools || 'وسائل حصة التربية البدنية',
+      text: trimmedText || 'تجهيز الوسائل الميدانية قبل دخول التلاميذ',
+      priority: tempReminderPriority,
+      isPrepared: sessionReminders[slotKey]?.isPrepared || false,
+      createdAt: new Date().toISOString()
+    };
+
+    setSessionReminders(prev => ({
+      ...prev,
+      [slotKey]: newReminder
+    }));
+
+    addNotification('success', 'تم حفظ التذكير', `تم إعداد تنبيه تجهيز الوسائل لحصة ${reminderModalRow.gradeSection}.`);
+    setReminderModalRow(null);
+  };
+
+  const handleDeleteReminder = (key: string) => {
+    setSessionReminders(prev => {
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    addNotification('info', 'تم إلغاء التنبيه', 'تم حذف تذكير تحضير الوسائل لهذه الحصة.');
+    if (reminderModalRow) {
+      setReminderModalRow(null);
+    }
+  };
+
+  const handleToggleReminderPrepared = (key: string) => {
+    setSessionReminders(prev => {
+      const existing = prev[key];
+      if (!existing) return prev;
+      const updatedStatus = !existing.isPrepared;
+      if (updatedStatus) {
+        addNotification('success', 'جاهزية العتاد', `تم تأكيد تجهيز وسائل حصة ${existing.gradeSection} بنجاح!`);
+      } else {
+        addNotification('info', 'تحديث الجاهزية', `تمت إعادة تنبيه تجهيز وسائل حصة ${existing.gradeSection} كقيد الإعداد.`);
+      }
+      return {
+        ...prev,
+        [key]: {
+          ...existing,
+          isPrepared: updatedStatus
+        }
+      };
+    });
   };
 
   const handleSaveWeeklyGeneralNote = (text: string) => {
@@ -2526,7 +2691,9 @@ export default function App() {
                       className={`p-6 md:p-8 flex flex-col md:flex-row items-start md:items-center justify-between gap-6 transition-all group rounded-3xl ${
                         ps.reasonType === 'holiday' 
                           ? 'border-r-8 border-r-purple-500' 
-                          : 'border-r-8 border-r-red-500'
+                          : (ps.reasonType === 'seminar' || ps.reasonType === 'competition')
+                            ? 'border-r-8 border-r-amber-500'
+                            : 'border-r-8 border-r-red-500'
                       }`}
                     >
                       <div className="flex-1 text-right space-y-3">
@@ -2558,6 +2725,14 @@ export default function App() {
                           {ps.reasonType === 'holiday' ? (
                             <span className="flex items-center gap-1.5 px-3 py-1 rounded-xl bg-purple-500/15 border border-purple-500/30 text-purple-600 dark:text-purple-400 font-black text-[11px]">
                               <span>🌴 عطلة رسمية (لا تحذف الإدماج)</span>
+                            </span>
+                          ) : (ps.reasonType === 'seminar' || ps.reasonType === 'competition') ? (
+                            <span className="flex items-center gap-1.5 px-3 py-1 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-600 dark:text-amber-400 font-black text-[11px]">
+                              <span>
+                                {(ps.lessonTopic?.includes('إدماجية') || ps.lessonTopic?.includes('ادماجية'))
+                                  ? '🗑️ حصة إدماجية (حُذفت ولا تُعاد)'
+                                  : '🔄 تُعاد في الحصة الموالية + حذف الإدماجية'}
+                              </span>
                             </span>
                           ) : (
                             <span className="flex items-center gap-1.5 px-3 py-1 rounded-xl bg-red-500/10 border border-red-500/20 text-red-500 font-black text-[11px]">
@@ -3903,15 +4078,124 @@ export default function App() {
             /* Record View (جدول اليوم: Daily Lessons) */
             <div className="space-y-8">
               {/* Daily Lessons List Section */}
-              <div className="flex items-center justify-between pt-2">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2">
                 <h3 className={`text-xl font-black flex items-center gap-2 ${isLight ? 'text-slate-900' : 'text-white'}`}>
                   <FileText className="text-blue-500" size={22} />
                   حصص اليوم: {getDayName(new Date(targetDate))} ({rows.length} حصص)
                 </h3>
-                <span className="text-xs font-bold text-slate-400 hidden sm:inline">
-                  انقر على أيقونة الحالة لتأجيل الحصة أو زر الملاحظة للتدوين
-                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  {!isBeforeSemesterStart && rows.length > 0 && !rows.every(r => r.isIncomplete) && (
+                    <button
+                      type="button"
+                      onClick={() => handleOpenEventDayModal('seminar')}
+                      className={`px-4 py-2 rounded-xl text-xs font-black border transition-all flex items-center gap-2 cursor-pointer active:scale-95 ${
+                        isLight
+                          ? 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300 shadow-sm'
+                          : 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border-amber-500/30'
+                      }`}
+                      title="تعيين هذا اليوم كاملاً كيوم ندوة تربوية أو منافسة رياضية (بدون تدريس)"
+                    >
+                      <Award size={15} />
+                      <span>تعيين اليوم (ندوة / منافسة)</span>
+                    </button>
+                  )}
+                  <span className="text-xs font-bold text-slate-400 hidden lg:inline">
+                    انقر على أيقونة الحالة لتأجيل الحصة أو زر الملاحظة للتدوين والتنبيهات
+                  </span>
+                </div>
               </div>
+
+              {/* Full-day Event Banner (ندوة / منافسة رياضية لليوم كاملاً) */}
+              {!isBeforeSemesterStart && rows.length > 0 && rows.every(r => r.isIncomplete) && (() => {
+                const todayFormatted = rows[0].date;
+                const firstPostponed = postponedSessions.find(ps => ps.date === todayFormatted && (ps.reasonType === 'seminar' || ps.reasonType === 'competition'));
+                if (!firstPostponed) return null;
+                return (
+                  <div className={`p-5 rounded-3xl border-2 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 shadow-lg ${
+                    isLight ? 'bg-amber-50 border-amber-300 text-amber-950' : 'bg-amber-950/30 border-amber-500/40 text-amber-100'
+                  }`}>
+                    <div className="flex items-start gap-3.5 text-right">
+                      <div className="p-3 rounded-2xl bg-amber-500 text-white shrink-0">
+                        <Award size={22} />
+                      </div>
+                      <div className="space-y-1">
+                        <h4 className="text-base font-black">
+                          {firstPostponed.reasonType === 'seminar' ? 'يوم ندوة تربوية — لا يوجد تدريس' : 'يوم منافسة رياضية — لا يوجد تدريس'}
+                        </h4>
+                        <p className={`text-xs font-bold leading-relaxed ${isLight ? 'text-amber-900/80' : 'text-amber-200/90'}`}>
+                          جميع حصص هذا اليوم ({rows.length} حصص) مؤجلة: الحصص العادية أُعيدت برمجتها في الحصة الموالية لكل قسم مع حذف الحصة الإدماجية الأولى، وأي حصة إدماجية صادفت هذا اليوم حُذفت ولا تُعاد.
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleRevertDayPostpone(todayFormatted)}
+                      className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black flex items-center gap-2 shrink-0 cursor-pointer shadow-md"
+                    >
+                      <RotateCcw size={15} />
+                      <span>إلغاء تأجيل اليوم</span>
+                    </button>
+                  </div>
+                );
+              })()}
+
+              {/* Equipment Preparation Alert Overview (تنبيهات تحضير الوسائل لليوم) */}
+              {!isBeforeSemesterStart && rows.some(r => r.reminder) && (() => {
+                const totalReminders = rows.filter(r => r.reminder).length;
+                const pendingReminders = rows.filter(r => r.reminder && !r.reminder.isPrepared).length;
+                const hasUrgent = rows.some(r => r.reminder && !r.reminder.isPrepared && r.reminder.priority === 'urgent');
+
+                return (
+                  <div className={`p-5 rounded-3xl border-2 flex flex-col md:flex-row items-center justify-between gap-4 transition-all shadow-lg ${
+                    pendingReminders > 0
+                      ? hasUrgent
+                        ? isLight 
+                          ? 'bg-gradient-to-r from-red-50 via-rose-50/70 to-white border-red-300 shadow-red-500/10' 
+                          : 'bg-red-950/25 border-red-500/40 text-red-100 ring-1 ring-red-500/30'
+                        : isLight
+                          ? 'bg-gradient-to-r from-amber-50 via-orange-50/60 to-white border-amber-300 shadow-amber-500/10'
+                          : 'bg-amber-950/25 border-amber-500/40 text-amber-100 ring-1 ring-amber-500/30'
+                      : isLight
+                        ? 'bg-gradient-to-r from-emerald-50 via-teal-50/60 to-white border-emerald-300 text-emerald-950'
+                        : 'bg-emerald-950/20 border-emerald-500/30 text-emerald-100'
+                  }`}>
+                    <div className="flex items-center gap-4 text-right">
+                      <div className={`p-3.5 rounded-2xl shrink-0 ${
+                        pendingReminders > 0
+                          ? hasUrgent 
+                            ? 'bg-red-600 text-white animate-bounce' 
+                            : 'bg-amber-500 text-white animate-pulse'
+                          : 'bg-emerald-600 text-white'
+                      }`}>
+                        {pendingReminders > 0 ? (hasUrgent ? <AlertTriangle size={24} /> : <BellRing size={24} />) : <CheckCircle size={24} />}
+                      </div>
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2 mb-1">
+                          <h4 className={`text-base font-black ${
+                            pendingReminders > 0 
+                              ? (hasUrgent ? 'text-red-600 dark:text-red-400' : 'text-amber-700 dark:text-amber-300')
+                              : 'text-emerald-700 dark:text-emerald-300'
+                          }`}>
+                            {pendingReminders > 0
+                              ? `تنبيه: يوجد ${pendingReminders} حصص تتطلب تحضيراً مسبقاً للوسائل الرياضية اليوم!`
+                              : 'تم تجهيز وسائل كافة حصص اليوم بنجاح ✓'}
+                          </h4>
+                          <span className={`text-[11px] font-black px-2.5 py-0.5 rounded-full ${
+                            pendingReminders > 0 ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30' : 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30'
+                          }`}>
+                            {totalReminders - pendingReminders} من {totalReminders} جاهزة
+                          </span>
+                        </div>
+                        <p className={`text-xs font-bold leading-relaxed ${isLight ? 'text-slate-600' : 'text-slate-300'}`}>
+                          {pendingReminders > 0
+                            ? 'يُرجى تجهيز الميدان والأدوات (رماح، كرات طبية، مسالك...) قبل حضور التلاميذ لضمان انطلاق الحصص بأمان.'
+                            : 'كافة الأدوات والمعدات المطلوبة لحصص اليوم جاهزة للاستعمال في الساحة الرياضية.'}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Vacation Notice: Before Semester Start */}
               {isBeforeSemesterStart ? (
@@ -4077,6 +4361,113 @@ export default function App() {
                         </div>
                       )}
 
+                      {/* Visual Equipment Reminder Banner (تنبيه تحضير الوسائل قبل موعد الحصة) */}
+                      {row.reminder && (
+                        <div className={`mt-3.5 p-4 sm:p-4.5 rounded-2xl border-2 transition-all ${
+                          row.reminder.isPrepared
+                            ? isLight 
+                              ? 'bg-emerald-50/90 border-emerald-300 text-emerald-950 shadow-sm' 
+                              : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
+                            : row.reminder.priority === 'urgent'
+                              ? isLight 
+                                ? 'bg-red-50/95 border-red-400 text-red-950 shadow-md ring-2 ring-red-400/25' 
+                                : 'bg-red-950/30 border-red-500/60 text-red-200 ring-2 ring-red-500/20'
+                              : row.reminder.priority === 'important'
+                                ? isLight 
+                                  ? 'bg-amber-50/95 border-amber-400 text-amber-950 shadow-sm ring-1 ring-amber-400/30' 
+                                  : 'bg-amber-950/30 border-amber-500/50 text-amber-200 ring-1 ring-amber-500/20'
+                                : isLight
+                                  ? 'bg-sky-50/90 border-sky-300 text-sky-950'
+                                  : 'bg-sky-950/20 border-sky-500/40 text-sky-200'
+                        }`}>
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div className="flex items-start gap-3">
+                              <div className={`p-2 rounded-xl shrink-0 mt-0.5 ${
+                                row.reminder.isPrepared
+                                  ? 'bg-emerald-500 text-white'
+                                  : row.reminder.priority === 'urgent'
+                                    ? 'bg-red-600 text-white animate-pulse'
+                                    : row.reminder.priority === 'important'
+                                      ? 'bg-amber-500 text-white'
+                                      : 'bg-sky-500 text-white'
+                              }`}>
+                                {row.reminder.isPrepared ? <CheckCircle size={18} /> : row.reminder.priority === 'urgent' ? <AlertTriangle size={18} /> : <BellRing size={18} />}
+                              </div>
+                              <div className="space-y-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-full ${
+                                    row.reminder.isPrepared
+                                      ? 'bg-emerald-600 text-white'
+                                      : row.reminder.priority === 'urgent'
+                                        ? 'bg-red-600 text-white'
+                                        : row.reminder.priority === 'important'
+                                          ? 'bg-amber-500 text-white'
+                                          : 'bg-sky-500 text-white'
+                                  }`}>
+                                    {row.reminder.isPrepared 
+                                      ? 'تم التجهيز مسبقاً ✓' 
+                                      : row.reminder.priority === 'urgent'
+                                        ? 'تنبيه عاجل: تحضير خاص للوسائل'
+                                        : row.reminder.priority === 'important'
+                                          ? 'تذكير مهم: تحضير العتاد'
+                                          : 'تذكير: تحضير وسائل الحصة'}
+                                  </span>
+                                  {row.reminder.toolsNeeded && (
+                                    <span className="text-xs font-black">
+                                      الأدوات: <strong className="underline underline-offset-2">{row.reminder.toolsNeeded}</strong>
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-xs font-bold leading-relaxed opacity-90">
+                                  {row.reminder.text}
+                                </p>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  const slotKey = `${row.date}_${row.gradeSection.replace(' (', '_').replace(')', '')}_${row.time}`;
+                                  handleToggleReminderPrepared(slotKey);
+                                }}
+                                className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all flex items-center gap-1.5 cursor-pointer ${
+                                  row.reminder.isPrepared
+                                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm'
+                                    : 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-md active:scale-95'
+                                }`}
+                              >
+                                {row.reminder.isPrepared ? (
+                                  <>
+                                    <CheckCircle size={14} />
+                                    <span>جاهز (إلغاء)</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <CheckCircle size={14} />
+                                    <span>تأكيد التجهيز ✓</span>
+                                  </>
+                                )}
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleOpenReminderModal(row);
+                                }}
+                                className={`px-2.5 py-1.5 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                                  isLight ? 'bg-white hover:bg-slate-100 text-slate-700 border-slate-300' : 'bg-black/20 hover:bg-white/10 text-slate-200 border-white/20'
+                                }`}
+                              >
+                                تعديل
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
                       {row.isIncomplete && (
                         <div className="mt-5 flex flex-wrap gap-3">
                           <div className="inline-flex items-center gap-2 px-4 py-1.5 bg-red-600 text-white rounded-xl shadow-xl shadow-red-600/20 text-xs font-black animate-pulse">
@@ -4128,6 +4519,36 @@ export default function App() {
                          <MessageSquare size={28} />
                          <span className="text-[10px] font-black uppercase tracking-wider whitespace-nowrap">
                            {row.note ? 'ملاحظة' : 'تدوين'}
+                         </span>
+                       </button>
+
+                       {/* Equipment Preparation Reminder Button (تنبيه وسائل) */}
+                       <button 
+                         type="button"
+                         onClick={(e) => {
+                           e.stopPropagation();
+                           handleOpenReminderModal(row);
+                         }} 
+                         className={`p-4 sm:p-5 rounded-2xl border-2 transition-all duration-300 flex flex-col items-center gap-2 cursor-pointer ${
+                           row.reminder
+                             ? row.reminder.isPrepared
+                               ? 'bg-emerald-600 border-emerald-500 text-white shadow-xl shadow-emerald-600/30'
+                               : row.reminder.priority === 'urgent'
+                                 ? 'bg-red-600 border-red-500 text-white shadow-xl shadow-red-600/30 animate-pulse'
+                                 : 'bg-amber-500 border-amber-600 text-white shadow-xl shadow-amber-500/30'
+                             : isLight
+                               ? 'bg-slate-50 border-slate-200 text-slate-500 hover:text-amber-600 hover:border-amber-400 hover:bg-amber-50'
+                               : 'bg-white/5 border-white/10 text-slate-400 hover:text-amber-400 hover:border-amber-500/40'
+                         }`}
+                         title={
+                           row.reminder 
+                             ? `تنبيه الوسائل (${row.reminder.priority === 'urgent' ? 'عاجل' : 'مهم'}): ${row.reminder.toolsNeeded}` 
+                             : "إضافة تنبيه بصري لتحضير وسائل هذه الحصة قبل موعدها"
+                         }
+                       >
+                         {row.reminder && !row.reminder.isPrepared ? <BellRing size={28} /> : <Bell size={28} />}
+                         <span className="text-[10px] font-black uppercase tracking-wider whitespace-nowrap">
+                           {row.reminder ? (row.reminder.isPrepared ? 'العتاد جاهز' : 'تنبيه وسائل') : 'تذكير وسائل'}
                          </span>
                        </button>
 
@@ -4930,7 +5351,9 @@ export default function App() {
                       tempReasonType === r 
                         ? r === 'holiday' 
                           ? 'bg-purple-600 border-purple-400 text-white shadow-xl shadow-purple-600/20' 
-                          : 'bg-blue-600 border-blue-400 text-white shadow-xl shadow-blue-600/20' 
+                          : (r === 'seminar' || r === 'competition')
+                            ? 'bg-amber-600 border-amber-400 text-white shadow-xl shadow-amber-600/20'
+                            : 'bg-blue-600 border-blue-400 text-white shadow-xl shadow-blue-600/20' 
                         : isLight
                           ? 'bg-slate-50 border-slate-200 text-slate-800 hover:border-blue-300'
                           : 'bg-white/5 border-white/5 text-white hover:border-white/20'
@@ -4938,10 +5361,18 @@ export default function App() {
                   >
                     <div className="flex items-center gap-2.5">
                       {r === 'holiday' && <Palmtree size={18} className="text-amber-300" />}
+                      {(r === 'seminar' || r === 'competition') && <Award size={18} className={tempReasonType === r ? 'text-amber-200' : 'text-amber-500'} />}
                       <span>{REASONS_MAP[r]}</span>
                       {r === 'holiday' && (
                         <span className="text-[10px] bg-white/20 px-2 py-0.5 rounded-full font-bold">
                           لا تحذف الإدماج
+                        </span>
+                      )}
+                      {(r === 'seminar' || r === 'competition') && (
+                        <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
+                          tempReasonType === r ? 'bg-white/20 text-white' : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                        }`}>
+                          بدون تدريس
                         </span>
                       )}
                     </div>
@@ -4949,6 +5380,79 @@ export default function App() {
                   </button>
                 ))}
               </div>
+
+              {/* Seminar / Competition Day-Wide Rules & Scope */}
+              {(tempReasonType === 'seminar' || tempReasonType === 'competition') && (
+                <div className="space-y-4 p-5 rounded-3xl border border-amber-500/30 bg-amber-500/5 animate-in slide-in-from-top-3 duration-300 text-right">
+                  <div className="space-y-2">
+                    <label className={`block text-xs font-black ${isLight ? 'text-slate-800' : 'text-white'}`}>
+                      نطاق تطبيق {REASONS_MAP[tempReasonType]}:
+                    </label>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setEventDayScope('all')}
+                        className={`p-3 rounded-xl text-xs font-black text-right border transition-all cursor-pointer ${
+                          eventDayScope === 'all'
+                            ? 'bg-amber-600 text-white border-amber-400 shadow-md'
+                            : isLight ? 'bg-white border-slate-200 text-slate-700' : 'bg-white/5 border-white/10 text-slate-300'
+                        }`}
+                      >
+                        ✓ كامل اليوم (جميع حصص اليوم لن تُدرس — {rows.length} حصص)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEventDayScope('single')}
+                        className={`p-3 rounded-xl text-xs font-black text-right border transition-all cursor-pointer ${
+                          eventDayScope === 'single'
+                            ? 'bg-amber-600 text-white border-amber-400 shadow-md'
+                            : isLight ? 'bg-white border-slate-200 text-slate-700' : 'bg-white/5 border-white/10 text-slate-300'
+                        }`}
+                      >
+                        ✓ حصة السنة {postponeModalRow.gradeSection} فقط
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className={`p-3.5 rounded-2xl border text-xs font-bold leading-relaxed space-y-1.5 ${
+                    isLight ? 'bg-white border-amber-200 text-amber-950' : 'bg-black/30 border-amber-500/20 text-amber-200'
+                  }`}>
+                    <div className="font-black text-amber-600 dark:text-amber-400">
+                      📌 قاعدة البرمجة المطبقة تلقائياً لكل قسم:
+                    </div>
+                    <p>• <strong>الحصة العادية:</strong> تُعاد برمجتها في الحصة الموالية للقسم وتُحذف الحصة الإدماجية الأولى المتبقية من الترتيب.</p>
+                    <p>• <strong>الحصة الإدماجية:</strong> إذا صادف اليوم حصة إدماجية، تُحذف نهائياً ويواصل القسم برنامجه لأن الحصة الإدماجية لا تُعاد.</p>
+                  </div>
+
+                  {eventDayScope === 'all' && rows.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className={`text-[11px] font-black ${isLight ? 'text-slate-600' : 'text-slate-300'}`}>
+                        الحصص التي سيشملها التأجيل اليوم ({postponeModalRow.date}):
+                      </div>
+                      <div className="max-h-32 overflow-y-auto space-y-1 pl-1">
+                        {rows.map((r, idx) => {
+                          const isInt = isIntegrationLesson({ id: '', topic: r.topic, knowledgeResource: '', content: '' });
+                          return (
+                            <div
+                              key={idx}
+                              className={`px-3 py-2 rounded-xl border text-[11px] font-bold flex items-center justify-between gap-2 ${
+                                isLight ? 'bg-white border-slate-200 text-slate-800' : 'bg-white/5 border-white/10 text-slate-200'
+                              }`}
+                            >
+                              <span>السنة {r.gradeSection} — {r.topic}</span>
+                              <span className={`px-2 py-0.5 rounded-full text-[10px] font-black shrink-0 ${
+                                isInt ? 'bg-rose-500/15 text-rose-500' : 'bg-blue-500/15 text-blue-500'
+                              }`}>
+                                {isInt ? 'إدماجية: تُحذف ولا تُعاد' : 'تُعاد + حذف الإدماجية'}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Holiday specific configuration (العطلة المدرسية) */}
               {tempReasonType === 'holiday' && (
@@ -5067,7 +5571,11 @@ export default function App() {
                    onClick={confirmPostpone} 
                    className="flex-1 py-4 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white rounded-2xl font-black text-sm uppercase shadow-xl shadow-blue-600/30 transition-transform active:scale-95 cursor-pointer"
                  >
-                   {tempReasonType === 'holiday' ? `تأكيد تسجيل ${selectedHoliday}` : 'تأكيد التأجيل'}
+                   {tempReasonType === 'holiday'
+                     ? `تأكيد تسجيل ${selectedHoliday}`
+                     : (tempReasonType === 'seminar' || tempReasonType === 'competition') && eventDayScope === 'all'
+                       ? `تأكيد يوم ${REASONS_MAP[tempReasonType]} (كامل اليوم)`
+                       : 'تأكيد التأجيل'}
                  </button>
                  <button 
                    onClick={() => setPostponeModalRow(null)} 
@@ -5161,6 +5669,182 @@ export default function App() {
                   }`}
                 >
                   لا، إلغاء
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* --- Session Equipment Preparation Reminder Modal (تذكير وتحضير الوسائل قبل موعد الحصة) --- */}
+      {reminderModalRow && (
+        <div className="fixed inset-0 z-[270] bg-black/75 backdrop-blur-md flex items-center justify-center p-4 md:p-6 text-right animate-in fade-in duration-300 no-print">
+          <div className={`border rounded-[2.5rem] w-full max-w-lg overflow-hidden shadow-2xl ${
+            isLight ? 'bg-white border-slate-200 text-slate-900' : isBlack ? 'bg-[#0e0e11] border-zinc-800 text-white' : 'bg-slate-900 border-white/10 text-white'
+          }`}>
+            {/* Header */}
+            <div className={`p-6 md:p-8 border-b flex justify-between items-center ${
+              isLight ? 'border-slate-200 bg-slate-50' : isBlack ? 'border-zinc-800 bg-zinc-900/60' : 'border-white/10 bg-white/5'
+            }`}>
+              <button 
+                onClick={() => setReminderModalRow(null)} 
+                className={`p-2.5 rounded-xl transition-colors ${isLight ? 'hover:bg-slate-200 text-slate-500' : 'hover:bg-white/10 text-slate-400'}`}
+              >
+                <X size={22} />
+              </button>
+              <div className="flex items-center gap-3">
+                <div className="p-2.5 rounded-xl bg-amber-500/10 text-amber-500 border border-amber-500/20">
+                  <BellRing size={22} />
+                </div>
+                <div>
+                  <h3 className="text-xl font-black">تذكير تجهيز الوسائل الميدانية</h3>
+                  <p className="text-[11px] text-slate-400 font-bold">
+                    السنة {reminderModalRow.gradeSection} • {reminderModalRow.date} ({reminderModalRow.time})
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="p-6 md:p-8 space-y-6">
+              {/* Priority Selection */}
+              <div className="space-y-2">
+                <label className={`block text-xs font-black uppercase tracking-wider ${isLight ? 'text-slate-700' : 'text-slate-300'}`}>
+                  مستوى الأهمية والاستعجال:
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setTempReminderPriority('urgent')}
+                    className={`py-3 px-2 rounded-xl text-xs font-black border transition-all flex flex-col items-center gap-1 cursor-pointer ${
+                      tempReminderPriority === 'urgent'
+                        ? 'bg-red-600 text-white border-red-500 shadow-lg shadow-red-600/30'
+                        : isLight ? 'bg-slate-50 hover:bg-red-50 text-slate-700 border-slate-200' : 'bg-white/5 hover:bg-red-500/10 text-slate-300 border-white/10'
+                    }`}
+                  >
+                    <AlertTriangle size={16} />
+                    <span>عاجل جداً</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTempReminderPriority('important')}
+                    className={`py-3 px-2 rounded-xl text-xs font-black border transition-all flex flex-col items-center gap-1 cursor-pointer ${
+                      tempReminderPriority === 'important'
+                        ? 'bg-amber-500 text-white border-amber-600 shadow-lg shadow-amber-500/30'
+                        : isLight ? 'bg-slate-50 hover:bg-amber-50 text-slate-700 border-slate-200' : 'bg-white/5 hover:bg-amber-500/10 text-slate-300 border-white/10'
+                    }`}
+                  >
+                    <BellRing size={16} />
+                    <span>مهم</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTempReminderPriority('normal')}
+                    className={`py-3 px-2 rounded-xl text-xs font-black border transition-all flex flex-col items-center gap-1 cursor-pointer ${
+                      tempReminderPriority === 'normal'
+                        ? 'bg-blue-600 text-white border-blue-500 shadow-lg shadow-blue-600/30'
+                        : isLight ? 'bg-slate-50 hover:bg-blue-50 text-slate-700 border-slate-200' : 'bg-white/5 hover:bg-blue-500/10 text-slate-300 border-white/10'
+                    }`}
+                  >
+                    <Bell size={16} />
+                    <span>عادي</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Tools list */}
+              <div className="space-y-2">
+                <label className={`block text-xs font-black uppercase tracking-wider ${isLight ? 'text-slate-700' : 'text-slate-300'}`}>
+                  الوسائل والأدوات المطلوبة مسبقاً:
+                </label>
+                <input
+                  type="text"
+                  value={tempReminderTools}
+                  onChange={(e) => setTempReminderTools(e.target.value)}
+                  placeholder="مثال: رماح الكيدز، كرات طبية، أبسطة جمباز، أقماع وشواخص..."
+                  className={`w-full p-3.5 rounded-2xl border text-sm font-bold outline-none transition-all ${
+                    isLight
+                      ? 'bg-slate-50 border-slate-200 text-slate-800 focus:bg-white focus:border-amber-500'
+                      : isBlack
+                        ? 'bg-zinc-900 border-zinc-800 text-white focus:border-amber-400'
+                        : 'bg-white/5 border-white/10 text-white focus:border-amber-400'
+                  }`}
+                />
+
+                {/* Quick Presets */}
+                <div className="pt-1">
+                  <div className="text-[10px] font-bold text-slate-400 mb-1.5">اقتراحات سريعة للإضافة:</div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {['رماح الكيدز', 'كرات طبية', 'أبسطة جمباز', 'أقماع وشواخص', 'حواجز ومسالك', 'أطواق وحلقات', 'سلالم التوافق', 'صحون ملونة'].map((item, i) => (
+                      <button
+                        key={i}
+                        type="button"
+                        onClick={() => {
+                          setTempReminderTools(prev => prev ? `${prev}، ${item}` : item);
+                        }}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                          isLight ? 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700' : 'bg-white/5 hover:bg-white/10 border-white/10 text-slate-300'
+                        }`}
+                      >
+                        + {item}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Reminder text */}
+              <div className="space-y-2">
+                <label className={`block text-xs font-black uppercase tracking-wider ${isLight ? 'text-slate-700' : 'text-slate-300'}`}>
+                  نص التنبيه والتعليمات قبل موعد الحصة:
+                </label>
+                <textarea
+                  value={tempReminderText}
+                  onChange={(e) => setTempReminderText(e.target.value)}
+                  placeholder="اكتب توجيهات التحضير الميداني، توقيت نصب الأدوات، أو تجهيز المحطات..."
+                  rows={3}
+                  className={`w-full p-3.5 rounded-2xl border text-sm font-bold outline-none transition-all resize-none ${
+                    isLight
+                      ? 'bg-slate-50 border-slate-200 text-slate-800 focus:bg-white focus:border-amber-500'
+                      : isBlack
+                        ? 'bg-zinc-900 border-zinc-800 text-white focus:border-amber-400'
+                        : 'bg-white/5 border-white/10 text-white focus:border-amber-400'
+                  }`}
+                />
+              </div>
+
+              {/* Actions */}
+              <div className="flex gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={handleSaveReminder}
+                  className="flex-1 py-4 bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-600 hover:to-orange-700 text-white rounded-2xl font-black text-sm shadow-xl shadow-amber-500/30 transition-all active:scale-95 cursor-pointer flex items-center justify-center gap-2"
+                >
+                  <BellRing size={18} />
+                  <span>حفظ التذكير البصري</span>
+                </button>
+
+                {reminderModalRow && sessionReminders[`${reminderModalRow.date}_${reminderModalRow.gradeSection.replace(' (', '_').replace(')', '')}_${reminderModalRow.time}`] && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const key = `${reminderModalRow.date}_${reminderModalRow.gradeSection.replace(' (', '_').replace(')', '')}_${reminderModalRow.time}`;
+                      handleDeleteReminder(key);
+                    }}
+                    className={`py-4 px-4 rounded-2xl font-black text-sm border text-red-500 hover:bg-red-500/10 transition-colors cursor-pointer border-red-500/20`}
+                    title="حذف هذا التذكير"
+                  >
+                    حذف
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setReminderModalRow(null)}
+                  className={`py-4 px-5 rounded-2xl font-black text-sm border transition-colors cursor-pointer ${
+                    isLight ? 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200' : 'bg-white/5 hover:bg-white/10 text-white border-white/10'
+                  }`}
+                >
+                  إلغاء
                 </button>
               </div>
             </div>

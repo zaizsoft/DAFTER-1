@@ -33,6 +33,19 @@ export interface DailyRecordRow {
   tools?: string;
   pdfUrl?: string;
   note: string;
+  reminder?: SessionReminder;
+}
+
+export interface SessionReminder {
+  key: string; // date_grade_section_time
+  date: string;
+  gradeSection: string;
+  time: string;
+  toolsNeeded?: string;
+  text: string;
+  priority?: 'urgent' | 'important' | 'normal';
+  isPrepared?: boolean;
+  createdAt?: string;
 }
 
 export interface TeacherInfo {
@@ -42,7 +55,7 @@ export interface TeacherInfo {
   manager: string;
 }
 
-export type PostponeReason = 'half_day' | 'arbitration' | 'competition' | 'holiday' | 'other';
+export type PostponeReason = 'half_day' | 'arbitration' | 'competition' | 'seminar' | 'holiday' | 'other';
 
 export type TermKey = '1' | '2' | '3';
 
