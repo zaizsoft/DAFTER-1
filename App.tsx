@@ -1195,8 +1195,8 @@ export default function App() {
       return;
     }
 
-    // في حالة المنافسة الرياضية أو الندوة التربوية لكامل اليوم (لا يوجد تدريس في هذا اليوم)
-    if ((tempReasonType === 'seminar' || tempReasonType === 'competition') && eventDayScope === 'all') {
+    // في حالة أي سبب غير العطلة (نصف يوم تعليمي، طلب تحكيم، منافسة رياضية، ندوة تربوية، أو سبب آخر) عند تطبيقه على كامل اليوم
+    if (tempReasonType !== 'holiday' && eventDayScope === 'all') {
       const dayDateObj = new Date(targetDate);
       dayDateObj.setHours(0, 0, 0, 0);
       const dIdx = dayDateObj.getDay();
@@ -1204,6 +1204,10 @@ export default function App() {
       const daySlots = WEEKLY_SCHEDULE
         .filter(s => s.dayIndex === dIdx)
         .sort((a, b) => getTimeSortValue(a.time) - getTimeSortValue(b.time));
+
+      const baseReason = tempReasonType === 'other'
+        ? (tempOtherText.trim() || 'سبب آخر')
+        : REASONS_MAP[tempReasonType];
 
       const newMeetings: Record<string, 'incomplete'> = {};
       const newPostponed: PostponedSession[] = [];
@@ -1218,7 +1222,7 @@ export default function App() {
           gradeSection: `${s.grade} (${s.section})`,
           time: s.time,
           lessonTopic: lesson.topic,
-          reason: `${REASONS_MAP[tempReasonType]} (يوم بدون تدريس)`,
+          reason: `${baseReason} (يوم بدون تدريس)`,
           reasonType: tempReasonType
         });
       });
@@ -1232,8 +1236,8 @@ export default function App() {
 
       addNotification(
         'warning',
-        `تعيين يوم ${REASONS_MAP[tempReasonType]}`,
-        `تم إلغاء التدريس ليوم ${curDateFormatted} (${newPostponed.length} حصص): الحصص العادية أُعيدت للحصة الموالية مع حذف الإدماجية الأولى، والحصص الإدماجية حُذفت نهائياً.`
+        `تعيين يوم بدون تدريس (${baseReason})`,
+        `تم إلغاء التدريس ليوم ${curDateFormatted} (${newPostponed.length} حصص): الحصص العادية أُعيدت للحصة الموالية مع حذف الإدماجية المتبقية (الأولى ثم الثانية عند التكرار)، والحصص الإدماجية حُذفت نهائياً.`
       );
       setPostponeModalRow(null);
       return;
@@ -2726,18 +2730,13 @@ export default function App() {
                             <span className="flex items-center gap-1.5 px-3 py-1 rounded-xl bg-purple-500/15 border border-purple-500/30 text-purple-600 dark:text-purple-400 font-black text-[11px]">
                               <span>🌴 عطلة رسمية (لا تحذف الإدماج)</span>
                             </span>
-                          ) : (ps.reasonType === 'seminar' || ps.reasonType === 'competition') ? (
+                          ) : (
                             <span className="flex items-center gap-1.5 px-3 py-1 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-600 dark:text-amber-400 font-black text-[11px]">
                               <span>
                                 {(ps.lessonTopic?.includes('إدماجية') || ps.lessonTopic?.includes('ادماجية'))
                                   ? '🗑️ حصة إدماجية (حُذفت ولا تُعاد)'
-                                  : '🔄 تُعاد في الحصة الموالية + حذف الإدماجية'}
+                                  : '🔄 تُعاد في الحصة الموالية + حذف إدماجية قادمة'}
                               </span>
-                            </span>
-                          ) : (
-                            <span className="flex items-center gap-1.5 px-3 py-1 rounded-xl bg-red-500/10 border border-red-500/20 text-red-500 font-black text-[11px]">
-                              <AlertCircle size={13} />
-                              <span>حصة غير مكتملة</span>
                             </span>
                           )}
                         </div>
@@ -4093,10 +4092,10 @@ export default function App() {
                           ? 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300 shadow-sm'
                           : 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border-amber-500/30'
                       }`}
-                      title="تعيين هذا اليوم كاملاً كيوم ندوة تربوية أو منافسة رياضية (بدون تدريس)"
+                      title="تعيين هذا اليوم كاملاً كيوم بدون تدريس (ندوة، تحكيم، منافسة، نصف يوم، أو عطلة)"
                     >
                       <Award size={15} />
-                      <span>تعيين اليوم (ندوة / منافسة)</span>
+                      <span>تعيين يوم بدون تدريس</span>
                     </button>
                   )}
                   <span className="text-xs font-bold text-slate-400 hidden lg:inline">
@@ -4105,25 +4104,34 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Full-day Event Banner (ندوة / منافسة رياضية لليوم كاملاً) */}
+              {/* Full-day Event Banner (يوم بدون تدريس) */}
               {!isBeforeSemesterStart && rows.length > 0 && rows.every(r => r.isIncomplete) && (() => {
                 const todayFormatted = rows[0].date;
-                const firstPostponed = postponedSessions.find(ps => ps.date === todayFormatted && (ps.reasonType === 'seminar' || ps.reasonType === 'competition'));
-                if (!firstPostponed) return null;
+                const firstPostponed = postponedSessions.find(ps => ps.date === todayFormatted);
+                const isHolidayDay = firstPostponed?.reasonType === 'holiday';
+                const reasonLabel = firstPostponed?.reason || 'يوم بدون تدريس';
                 return (
                   <div className={`p-5 rounded-3xl border-2 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 shadow-lg ${
-                    isLight ? 'bg-amber-50 border-amber-300 text-amber-950' : 'bg-amber-950/30 border-amber-500/40 text-amber-100'
+                    isHolidayDay
+                      ? (isLight ? 'bg-purple-50 border-purple-300 text-purple-950' : 'bg-purple-950/30 border-purple-500/40 text-purple-100')
+                      : (isLight ? 'bg-amber-50 border-amber-300 text-amber-950' : 'bg-amber-950/30 border-amber-500/40 text-amber-100')
                   }`}>
                     <div className="flex items-start gap-3.5 text-right">
-                      <div className="p-3 rounded-2xl bg-amber-500 text-white shrink-0">
-                        <Award size={22} />
+                      <div className={`p-3 rounded-2xl text-white shrink-0 ${isHolidayDay ? 'bg-purple-600' : 'bg-amber-500'}`}>
+                        {isHolidayDay ? <Palmtree size={22} /> : <Award size={22} />}
                       </div>
                       <div className="space-y-1">
                         <h4 className="text-base font-black">
-                          {firstPostponed.reasonType === 'seminar' ? 'يوم ندوة تربوية — لا يوجد تدريس' : 'يوم منافسة رياضية — لا يوجد تدريس'}
+                          {isHolidayDay ? `عطلة مدرسية: ${reasonLabel}` : `يوم بدون تدريس — ${reasonLabel}`}
                         </h4>
-                        <p className={`text-xs font-bold leading-relaxed ${isLight ? 'text-amber-900/80' : 'text-amber-200/90'}`}>
-                          جميع حصص هذا اليوم ({rows.length} حصص) مؤجلة: الحصص العادية أُعيدت برمجتها في الحصة الموالية لكل قسم مع حذف الحصة الإدماجية الأولى، وأي حصة إدماجية صادفت هذا اليوم حُذفت ولا تُعاد.
+                        <p className={`text-xs font-bold leading-relaxed ${
+                          isHolidayDay
+                            ? (isLight ? 'text-purple-900/80' : 'text-purple-200/90')
+                            : (isLight ? 'text-amber-900/80' : 'text-amber-200/90')
+                        }`}>
+                          {isHolidayDay
+                            ? `جميع حصص هذا اليوم (${rows.length} حصص) مؤجلة بسبب العطلة وتُستأنف بعدها دون حذف الحصص الإدماجية.`
+                            : `جميع حصص هذا اليوم (${rows.length} حصص) غير مُدرّسة: الحصص العادية تُعاد في الحصة الموالية لكل قسم مع حذف الحصة الإدماجية القادمة (الأولى، ثم الثانية عند التكرار)، والحصص الإدماجية التي صادفت اليوم حُذفت ولا تُعاد.`}
                         </p>
                       </div>
                     </div>
@@ -5381,12 +5389,26 @@ export default function App() {
                 ))}
               </div>
 
-              {/* Seminar / Competition Day-Wide Rules & Scope */}
-              {(tempReasonType === 'seminar' || tempReasonType === 'competition') && (
+              {/* All Non-Holiday Reasons: Day-Wide No-Teaching Scope & Rules */}
+              {tempReasonType !== 'holiday' && (
                 <div className="space-y-4 p-5 rounded-3xl border border-amber-500/30 bg-amber-500/5 animate-in slide-in-from-top-3 duration-300 text-right">
+                  {tempReasonType === 'other' && (
+                    <div className="pb-1">
+                      <ModernField 
+                        label="اكتب السبب بوضوح" 
+                        icon={PenTool} 
+                        value={tempOtherText} 
+                        onChange={setTempOtherText} 
+                        color={currentTheme.primary} 
+                        isLight={isLight} 
+                        isBlack={isBlack} 
+                      />
+                    </div>
+                  )}
+
                   <div className="space-y-2">
                     <label className={`block text-xs font-black ${isLight ? 'text-slate-800' : 'text-white'}`}>
-                      نطاق تطبيق {REASONS_MAP[tempReasonType]}:
+                      نطاق تطبيق ({tempReasonType === 'other' ? (tempOtherText.trim() || 'سبب آخر') : REASONS_MAP[tempReasonType]}):
                     </label>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       <button
@@ -5418,16 +5440,17 @@ export default function App() {
                     isLight ? 'bg-white border-amber-200 text-amber-950' : 'bg-black/30 border-amber-500/20 text-amber-200'
                   }`}>
                     <div className="font-black text-amber-600 dark:text-amber-400">
-                      📌 قاعدة البرمجة المطبقة تلقائياً لكل قسم:
+                      📌 قاعدة البرمجة التلقائية للأقسام عند عدم وجود تدريس:
                     </div>
-                    <p>• <strong>الحصة العادية:</strong> تُعاد برمجتها في الحصة الموالية للقسم وتُحذف الحصة الإدماجية الأولى المتبقية من الترتيب.</p>
-                    <p>• <strong>الحصة الإدماجية:</strong> إذا صادف اليوم حصة إدماجية، تُحذف نهائياً ويواصل القسم برنامجه لأن الحصة الإدماجية لا تُعاد.</p>
+                    <p>• <strong>أول يوم بدون تدريس:</strong> تُعاد برمجة الحصة العادية في الحصة الموالية للقسم وتُحذف <strong>الحصة الإدماجية الأولى</strong> المتبقية.</p>
+                    <p>• <strong>في حال تكرار يوم آخر بدون تدريس:</strong> تُعاد برمجة الحصة العادية في الحصة الموالية وتُحذف <strong>الحصة الإدماجية الثانية</strong>.</p>
+                    <p>• <strong>الحصة الإدماجية نفسها:</strong> إذا صادفت الحصة الإدماجية يوم توقف، تُحذف نهائياً ويستمر البرنامج لأن الإدماجية لا تُعاد.</p>
                   </div>
 
                   {eventDayScope === 'all' && rows.length > 0 && (
                     <div className="space-y-1.5">
                       <div className={`text-[11px] font-black ${isLight ? 'text-slate-600' : 'text-slate-300'}`}>
-                        الحصص التي سيشملها التأجيل اليوم ({postponeModalRow.date}):
+                        الحصص التي سيشملها التعليق اليوم ({postponeModalRow.date}):
                       </div>
                       <div className="max-h-32 overflow-y-auto space-y-1 pl-1">
                         {rows.map((r, idx) => {
@@ -5443,7 +5466,7 @@ export default function App() {
                               <span className={`px-2 py-0.5 rounded-full text-[10px] font-black shrink-0 ${
                                 isInt ? 'bg-rose-500/15 text-rose-500' : 'bg-blue-500/15 text-blue-500'
                               }`}>
-                                {isInt ? 'إدماجية: تُحذف ولا تُعاد' : 'تُعاد + حذف الإدماجية'}
+                                {isInt ? 'إدماجية: تُحذف ولا تُعاد' : 'تُعاد + حذف إدماجية'}
                               </span>
                             </div>
                           );
@@ -5552,20 +5575,6 @@ export default function App() {
                 </div>
               )}
 
-              {tempReasonType === 'other' && (
-                <div className="mt-4 animate-in slide-in-from-top-4 duration-300">
-                   <ModernField 
-                     label="اكتب السبب بوضوح" 
-                     icon={PenTool} 
-                     value={tempOtherText} 
-                     onChange={setTempOtherText} 
-                     color={currentTheme.primary} 
-                     isLight={isLight} 
-                     isBlack={isBlack} 
-                   />
-                </div>
-              )}
-
               <div className="flex gap-4 pt-4">
                  <button 
                    onClick={confirmPostpone} 
@@ -5573,8 +5582,8 @@ export default function App() {
                  >
                    {tempReasonType === 'holiday'
                      ? `تأكيد تسجيل ${selectedHoliday}`
-                     : (tempReasonType === 'seminar' || tempReasonType === 'competition') && eventDayScope === 'all'
-                       ? `تأكيد يوم ${REASONS_MAP[tempReasonType]} (كامل اليوم)`
+                     : eventDayScope === 'all'
+                       ? `تأكيد يوم بدون تدريس (${tempReasonType === 'other' ? (tempOtherText.trim() || 'سبب آخر') : REASONS_MAP[tempReasonType]})`
                        : 'تأكيد التأجيل'}
                  </button>
                  <button 
